@@ -1,0 +1,207 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ============================================
+    // HELPER FUNCTIONS
+    // ============================================
+    
+    // Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Get the current user's ID
+    function userId() {
+      return request.auth.uid;
+    }
+    
+    // Check if a field exists and is not null
+    function hasField(field) {
+      return field in request.resource.data && request.resource.data[field] != null;
+    }
+    
+    // Check if a field is a valid string with max length
+    function isValidString(field, maxLength) {
+      return hasField(field) 
+        && request.resource.data[field] is string 
+        && request.resource.data[field].size() <= maxLength;
+    }
+    
+    // Check if a field is a valid integer >= 0
+    function isValidPositiveInt(field) {
+      return hasField(field) 
+        && request.resource.data[field] is int 
+        && request.resource.data[field] >= 0;
+    }
+    
+    // Check if a field is a valid enum value
+    function isValidEnum(field, allowedValues) {
+      return hasField(field) 
+        && request.resource.data[field] in allowedValues;
+    }
+    
+    // Check if field is null or valid string
+    function isNullOrString(field, maxLength) {
+      return !(field in request.resource.data) 
+        || request.resource.data[field] == null 
+        || (request.resource.data[field] is string && request.resource.data[field].size() <= maxLength);
+    }
+    
+    // Check if field is null or valid positive int
+    function isNullOrPositiveInt(field) {
+      return !(field in request.resource.data) 
+        || request.resource.data[field] == null 
+        || (request.resource.data[field] is int && request.resource.data[field] >= 0);
+    }
+    
+    // Check if field is null or valid boolean
+    function isNullOrBool(field) {
+      return !(field in request.resource.data) 
+        || request.resource.data[field] == null 
+        || request.resource.data[field] is bool;
+    }
+    
+    // Validate platform enum
+    function isValidPlatform() {
+      return isValidEnum('platform', ['youtube', 'instagram', 'tiktok']);
+    }
+    
+    // Validate follower tier enum
+    function isValidFollowerTier() {
+      return isValidEnum('followerTier', ['nano', 'micro', 'mid', 'macro', 'mega']);
+    }
+    
+    // Validate scrape status enum
+    function isValidScrapeStatus() {
+      return !('lastScrapeStatus' in request.resource.data) 
+        || request.resource.data.lastScrapeStatus == null
+        || request.resource.data.lastScrapeStatus in ['success', 'partial', 'failed'];
+    }
+    
+    // Validate document ID format: {platform}_{platformUserId}
+    function isValidDocumentId(docId) {
+      return docId.matches('^(youtube|instagram|tiktok)_[a-zA-Z0-9_-]+$');
+    }
+    
+    // Check if user is the original indexer (for updates)
+    function isOriginalIndexer() {
+      return resource.data.indexedBy == userId();
+    }
+    
+    // ============================================
+    // CREATORS COLLECTION RULES
+    // ============================================
+    
+    match /creators/{creatorId} {
+      
+      // -----------------------------------------
+      // READ RULES
+      // -----------------------------------------
+      
+      // Any authenticated user can read any creator
+      allow read: if isAuthenticated();
+      
+      // -----------------------------------------
+      // CREATE RULES
+      // -----------------------------------------
+      
+      allow create: if isAuthenticated()
+        // Document ID must match the pattern
+        && isValidDocumentId(creatorId)
+        
+        // Required identifier fields
+        && hasField('id')
+        && request.resource.data.id == creatorId
+        && isValidPlatform()
+        && isValidString('platformUserId', 100)
+        
+        // Required profile fields
+        && isValidString('username', 100)
+        && isValidString('usernameLower', 100)
+        && isValidString('displayName', 200)
+        && isValidString('displayNameLower', 200)
+        && isValidString('profileUrl', 500)
+        && hasField('isActive') && request.resource.data.isActive is bool
+        
+        // Required metrics
+        && isValidPositiveInt('followerCount')
+        && isValidFollowerTier()
+        
+        // Required metadata - must be set by the creating user
+        && hasField('indexedAt') && request.resource.data.indexedAt is timestamp
+        && hasField('updatedAt') && request.resource.data.updatedAt is timestamp
+        && hasField('indexedBy') && request.resource.data.indexedBy == userId()
+        
+        // Optional field validations
+        && isNullOrString('bio', 2000)
+        && isNullOrString('profileImageUrl', 1000)
+        && isNullOrBool('isVerified')
+        && isNullOrPositiveInt('followingCount')
+        && isNullOrPositiveInt('postCount')
+        && isNullOrPositiveInt('totalViews')
+        && isNullOrPositiveInt('totalLikes')
+        && isValidScrapeStatus();
+      
+      // -----------------------------------------
+      // UPDATE RULES
+      // -----------------------------------------
+      
+      allow update: if isAuthenticated()
+        // Cannot change immutable fields
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.platform == resource.data.platform
+        && request.resource.data.platformUserId == resource.data.platformUserId
+        && request.resource.data.indexedBy == resource.data.indexedBy
+        && request.resource.data.indexedAt == resource.data.indexedAt
+        
+        // Must update the updatedAt timestamp
+        && hasField('updatedAt') && request.resource.data.updatedAt is timestamp
+        
+        // Validate updated fields
+        && isValidString('username', 100)
+        && isValidString('usernameLower', 100)
+        && isValidString('displayName', 200)
+        && isValidString('displayNameLower', 200)
+        && isValidString('profileUrl', 500)
+        && hasField('isActive') && request.resource.data.isActive is bool
+        && isValidPositiveInt('followerCount')
+        && isValidFollowerTier()
+        
+        // Optional field validations
+        && isNullOrString('bio', 2000)
+        && isNullOrString('profileImageUrl', 1000)
+        && isNullOrBool('isVerified')
+        && isNullOrPositiveInt('followingCount')
+        && isNullOrPositiveInt('postCount')
+        && isNullOrPositiveInt('totalViews')
+        && isNullOrPositiveInt('totalLikes')
+        && isValidScrapeStatus();
+      
+      // -----------------------------------------
+      // DELETE RULES
+      // -----------------------------------------
+      
+      // Only the original indexer can delete
+      allow delete: if isAuthenticated() && isOriginalIndexer();
+    }
+    
+    // ============================================
+    // USERS COLLECTION (Future)
+    // ============================================
+    
+    match /users/{uid} {
+      // Users can only read/write their own document
+      allow read, write: if isAuthenticated() && request.auth.uid == uid;
+    }
+    
+    // ============================================
+    // CATCH-ALL: Deny everything else
+    // ============================================
+    
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
